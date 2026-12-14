@@ -1,0 +1,61 @@
+# Lab-only pipeline for OpenShift clusters exposing the Red Hat ClusterTasks.
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: oc-final
+spec:
+  workspaces:
+    - name: output
+  params:
+    - name: repo-url
+      type: string
+    - name: build-image
+      type: string
+    - name: app-name
+      type: string
+      default: ci-cd-final-project
+  tasks:
+    - name: cleanup
+      taskRef: {name: cleanup}
+      workspaces:
+        - {name: source, workspace: output}
+    - name: git-clone
+      runAfter: [cleanup]
+      taskRef: {kind: ClusterTask, name: git-clone}
+      params:
+        - {name: url, value: "$(params.repo-url)"}
+        - {name: revision, value: main}
+      workspaces:
+        - {name: output, workspace: output}
+    - name: flake8
+      runAfter: [git-clone]
+      taskRef: {name: flake8}
+      params:
+        - {name: image, value: "python:3.9-slim"}
+        - name: args
+          value: ["--count", "--max-complexity=10", "--max-line-length=127", "--statistics"]
+      workspaces:
+        - {name: source, workspace: output}
+    - name: nose
+      runAfter: [flake8]
+      taskRef: {name: nose}
+      params:
+        - {name: args, value: "-v --with-spec --spec-color"}
+      workspaces:
+        - {name: source, workspace: output}
+    - name: buildah
+      runAfter: [nose]
+      taskRef: {kind: ClusterTask, name: buildah}
+      params:
+        - {name: IMAGE, value: "$(params.build-image)"}
+      workspaces:
+        - {name: source, workspace: output}
+    - name: deploy
+      runAfter: [buildah]
+      taskRef: {kind: ClusterTask, name: openshift-client}
+      params:
+        - name: SCRIPT
+          value: |
+            set -eu
+            oc create deployment "$(params.app-name)" --image="$(params.build-image)" --dry-run=client -o yaml | oc apply -f -
+            oc rollout status "deployment/$(params.app-name)" --timeout=120s
